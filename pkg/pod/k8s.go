@@ -96,16 +96,28 @@ func (cr Collector) podWatch() {
 	defer close(stopCh)
 	var sharedInformerFactory informers.SharedInformerFactory
 	if cr.deployAsDaemonSet {
-		sharedInformerFactory = informers.NewSharedInformerFactoryWithOptions(dev.Clientset, time.Duration(cr.sampleInterval)*time.Second, informers.WithTweakListOptions(func(options *metav1.ListOptions) {
+		sharedInformerFactory = informers.NewSharedInformerFactoryWithOptions(dev.Clientset, 0, informers.WithTweakListOptions(func(options *metav1.ListOptions) {
 			options.FieldSelector = fmt.Sprintf("spec.nodeName=%s", cr.currentNodeName)
 		}))
 	} else {
-		sharedInformerFactory = informers.NewSharedInformerFactory(dev.Clientset, time.Duration(cr.sampleInterval)*time.Second)
+		sharedInformerFactory = informers.NewSharedInformerFactory(dev.Clientset, 0)
 	}
 	podInformer := sharedInformerFactory.Core().V1().Pods().Informer()
+	if err := podInformer.SetTransform(trimPod); err != nil {
+		log.Err(err)
+		os.Exit(1)
+	}
 
 	// Define event handlers for Pod events
 	eventHandler := cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj interface{}) {
+			p, ok := obj.(*v1.Pod)
+			if !ok {
+				log.Error().Msgf("podWatch: AddFunc got unexpected type %T", obj)
+				return
+			}
+			cr.getPodData(*p)
+		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			p, ok := newObj.(*v1.Pod)
 			if !ok {
@@ -156,6 +168,56 @@ func (cr Collector) podWatch() {
 		}
 	}
 
+}
+
+// trimPod is the pod informer transform. It keeps only the fields getPodData
+// and evictPodByName read, so the informer store does not hold full Pod objects.
+func trimPod(obj interface{}) (interface{}, error) {
+	p, ok := obj.(*v1.Pod)
+	if !ok {
+		return obj, nil
+	}
+	var volumes []v1.Volume
+	for _, v := range p.Spec.Volumes {
+		if v.EmptyDir != nil {
+			volumes = append(volumes, v1.Volume{Name: v.Name, VolumeSource: v1.VolumeSource{EmptyDir: v.EmptyDir}})
+		}
+	}
+	return &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            p.Name,
+			Namespace:       p.Namespace,
+			UID:             p.UID,
+			ResourceVersion: p.ResourceVersion,
+		},
+		Spec: v1.PodSpec{
+			NodeName:       p.Spec.NodeName,
+			Containers:     trimContainers(p.Spec.Containers),
+			InitContainers: trimContainers(p.Spec.InitContainers),
+			Volumes:        volumes,
+		},
+		Status: v1.PodStatus{Phase: p.Status.Phase},
+	}, nil
+}
+
+func trimContainers(cs []v1.Container) []v1.Container {
+	if len(cs) == 0 {
+		return nil
+	}
+	out := make([]v1.Container, len(cs))
+	for i, c := range cs {
+		out[i] = v1.Container{Name: c.Name, RestartPolicy: c.RestartPolicy}
+		if q, ok := c.Resources.Limits[v1.ResourceEphemeralStorage]; ok {
+			out[i].Resources.Limits = v1.ResourceList{v1.ResourceEphemeralStorage: q}
+		}
+		if len(c.VolumeMounts) > 0 {
+			out[i].VolumeMounts = make([]v1.VolumeMount, len(c.VolumeMounts))
+			for j, m := range c.VolumeMounts {
+				out[i].VolumeMounts[j] = v1.VolumeMount{Name: m.Name, MountPath: m.MountPath}
+			}
+		}
+	}
+	return out
 }
 
 // Collector for container data
