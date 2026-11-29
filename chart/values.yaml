@@ -113,7 +113,7 @@ dev:
 # -- Resource requests and limits for the container
 resources: {}
 
-# -- Additional environment variables for the container, e.g. GOMEMLIMIT
+# -- Additional environment variables for the container, e.g. GOMEMLIMIT. Rendered with tpl, so values can reference other values
 extraEnv: []
 
 podAnnotations: {}
