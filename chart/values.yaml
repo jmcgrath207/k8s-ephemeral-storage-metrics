@@ -113,6 +113,9 @@ dev:
 # -- Resource requests and limits for the container
 resources: {}
 
+# -- Additional environment variables for the container, e.g. GOMEMLIMIT
+extraEnv: []
+
 podAnnotations: {}
 
 # -- Annotations to add to the metrics Service

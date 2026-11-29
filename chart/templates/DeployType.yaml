@@ -186,3 +186,6 @@ spec:
                 fieldRef:
                   fieldPath: spec.nodeName
               {{- end }}
+              {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+              {{- end }}
