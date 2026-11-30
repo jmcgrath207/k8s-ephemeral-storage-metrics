@@ -89,7 +89,7 @@ spec:
             timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
           {{- with .Values.containerSecurityContext }}
           securityContext:
-            {{- tpl (toYaml .) $ | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
           {{- end }}
           env:
             - name: DEPLOY_TYPE
