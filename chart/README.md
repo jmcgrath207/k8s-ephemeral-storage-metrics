@@ -52,7 +52,7 @@ helm upgrade --install my-deployment oci://ghcr.io/jmcgrath207/charts/k8s-epheme
 | metrics.ephemeral_storage_node_percentage | bool | `true` | Percentage of ephemeral storage used on a node |
 | metrics.ephemeral_storage_pod_usage | bool | `true` | Current ephemeral byte usage of pod |
 | metrics.port | int | `9100` | Adjust the metric port as needed (default 9100) |
-| metrics.scrape_miss_tolerance | int | `2` | Number of consecutive scrapes a pod can be missing from the stats summary before its metrics are evicted |
+| metrics.scrape_miss_tolerance | int | `2` | Number of consecutive scrapes a pod can be missing from the stats summary, or a node stats query can fail, before its metrics are evicted |
 | nameOverride | string | `""` | Override the name of the chart |
 | nodeSelector | object | `{}` |  |
 | node_label_selector | string | `""` | Label selector to filter watched nodes in Deployment mode (e.g. type=virtual-kubelet) |

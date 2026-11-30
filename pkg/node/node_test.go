@@ -1,6 +1,7 @@
 package node
 
 import (
+	"errors"
 	"math"
 	"os"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 var podOnce sync.Once
@@ -210,6 +212,131 @@ func TestNode(t *testing.T) {
 			t.Error("keep-node should still be in Set")
 		}
 	})
+
+	t.Run("queryFailed", func(t *testing.T) {
+		initPodGauges()
+
+		transient := errors.New("the server is currently unable to handle the request")
+		notFound := apierrors.NewNotFound(v1.Resource("nodes"), "gone-node")
+
+		newNode := func(deployType string) *Node {
+			return &Node{
+				deployType:         deployType,
+				nodeAvailable:      true,
+				Set:                mapset.NewSet[string](),
+				KubeletEndpoint:    &sync.Map{},
+				WaitGroup:          &sync.WaitGroup{},
+				queryMissTolerance: 2,
+				queryMisses:        newQueryMissCounter(),
+			}
+		}
+
+		t.Run("transient_below_tolerance_keeps_node", func(t *testing.T) {
+			nq := newNode("Deployment")
+			nq.Set.Add("blip-node")
+			nq.SetMetrics("blip-node", 1000, 5000)
+			if !hasNodeSeries(t, "blip-node") {
+				t.Fatal("precondition: blip-node should have series")
+			}
+
+			nq.queryFailed("blip-node", transient)
+
+			if !nq.Set.Contains("blip-node") {
+				t.Fatal("one transient failure should not evict the node")
+			}
+			if !hasNodeSeries(t, "blip-node") {
+				t.Fatal("one transient failure should keep the node's series")
+			}
+		})
+
+		t.Run("success_resets_misses", func(t *testing.T) {
+			nq := newNode("Deployment")
+			nq.Set.Add("flaky-node")
+
+			nq.queryFailed("flaky-node", transient)
+			nq.queryMisses.reset("flaky-node")
+			nq.queryFailed("flaky-node", transient)
+
+			if !nq.Set.Contains("flaky-node") {
+				t.Fatal("failures separated by a success are not consecutive and should not evict")
+			}
+		})
+
+		t.Run("deployment_evicts_at_tolerance", func(t *testing.T) {
+			nq := newNode("Deployment")
+			nq.Set.Add("down-node")
+			nq.SetMetrics("down-node", 1000, 5000)
+			if !hasNodeSeries(t, "down-node") {
+				t.Fatal("precondition: down-node should have series")
+			}
+
+			nq.queryFailed("down-node", transient)
+			nq.queryFailed("down-node", transient)
+
+			if nq.Set.Contains("down-node") {
+				t.Fatal("Deployment should evict after queryMissTolerance consecutive failures")
+			}
+			if hasNodeSeries(t, "down-node") {
+				t.Fatal("evicted node should have no series")
+			}
+		})
+
+		t.Run("daemonset_drops_series_keeps_node", func(t *testing.T) {
+			nq := newNode("DaemonSet")
+			nq.Set.Add("local-node")
+			nq.SetMetrics("local-node", 1000, 5000)
+			if !hasNodeSeries(t, "local-node") {
+				t.Fatal("precondition: local-node should have series")
+			}
+
+			nq.queryFailed("local-node", transient)
+			nq.queryFailed("local-node", transient)
+
+			if !nq.Set.Contains("local-node") {
+				t.Fatal("DaemonSet has no node informer to re-add its node, so it must stay in Set")
+			}
+			if hasNodeSeries(t, "local-node") {
+				t.Fatal("DaemonSet should drop stale series after queryMissTolerance failures")
+			}
+		})
+
+		t.Run("not_found_evicts_immediately", func(t *testing.T) {
+			nq := newNode("Deployment")
+			nq.Set.Add("gone-node")
+			nq.SetMetrics("gone-node", 1000, 5000)
+			if !hasNodeSeries(t, "gone-node") {
+				t.Fatal("precondition: gone-node should have series")
+			}
+
+			nq.queryFailed("gone-node", notFound)
+
+			if nq.Set.Contains("gone-node") {
+				t.Fatal("NotFound should evict without waiting for the tolerance")
+			}
+			if hasNodeSeries(t, "gone-node") {
+				t.Fatal("NotFound should drop the node's series")
+			}
+		})
+	})
+}
+
+func hasNodeSeries(t *testing.T, node string) bool {
+	t.Helper()
+	ch := make(chan prometheus.Metric, 16)
+	nodeAvailableGaugeVec.Collect(ch)
+	close(ch)
+	for m := range ch {
+		var metric dto.Metric
+		if err := m.Write(&metric); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		for _, l := range metric.GetLabel() {
+			if l.GetName() == "node_name" && l.GetValue() == node {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestNewCollectorDeploymentDefersWatch(t *testing.T) {
