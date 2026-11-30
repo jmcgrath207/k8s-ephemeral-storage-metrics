@@ -7,8 +7,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestRootfsLogsMetrics(t *testing.T) {
@@ -218,18 +216,8 @@ func TestRootfsLogsMetrics(t *testing.T) {
 	t.Run("eviction", func(t *testing.T) {
 		// Evict p3 (which has container volume/limit metrics from containerVolume_limits)
 		// and p1 (which has rootfs/logs metrics from set_values).
-		evictPodByName(v1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "p1",
-				Namespace: "ns1",
-			},
-		})
-		evictPodByName(v1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "p3",
-				Namespace: "ns3",
-			},
-		})
+		evictPodByName(podView{Name: "p1", Namespace: "ns1"})
+		evictPodByName(podView{Name: "p3", Namespace: "ns3"})
 
 		count, err := testutil.GatherAndCount(prometheus.DefaultGatherer,
 			"ephemeral_storage_container_rootfs_usage_percentage",
@@ -330,7 +318,7 @@ func TestRootfsLogsMetrics(t *testing.T) {
 		if count != 1 {
 			t.Errorf("expected 1 series (miss count reset on reappearance), got %d", count)
 		}
-		evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p5", Namespace: "ns5"}})
+		evictPodByName(podView{Name: "p5", Namespace: "ns5"})
 	})
 
 	t.Run("scrapeDriven_multiplePods", func(t *testing.T) {
@@ -363,7 +351,7 @@ func TestRootfsLogsMetrics(t *testing.T) {
 		if count != 1 {
 			t.Errorf("expected 1 (p6a survives, p6b evicted), got %d", count)
 		}
-		evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p6a", Namespace: "ns6"}})
+		evictPodByName(podView{Name: "p6a", Namespace: "ns6"})
 	})
 
 	t.Run("scrapeDriven_nodeIsolation", func(t *testing.T) {
@@ -398,8 +386,8 @@ func TestRootfsLogsMetrics(t *testing.T) {
 		if count != 1 {
 			t.Errorf("expected 1 (p8 survives on n8, p7 evicted on n7), got %d", count)
 		}
-		evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p7", Namespace: "ns7"}})
-		evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p8", Namespace: "ns8"}})
+		evictPodByName(podView{Name: "p7", Namespace: "ns7"})
+		evictPodByName(podView{Name: "p8", Namespace: "ns8"})
 	})
 
 	t.Run("scrapeDriven_evictPodByNodeClearsTracker", func(t *testing.T) {
@@ -447,7 +435,7 @@ func TestRootfsLogsMetrics(t *testing.T) {
 		if count != 1 {
 			t.Errorf("expected 1 (p9b fresh tracker, 1 miss not evicted), got %d", count)
 		}
-		evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p9b", Namespace: "ns9"}})
+		evictPodByName(podView{Name: "p9b", Namespace: "ns9"})
 	})
 
 	t.Run("scrapeDriven_tolerance1", func(t *testing.T) {
@@ -494,7 +482,7 @@ func TestRootfsLogsMetrics(t *testing.T) {
 		cr.SetMetrics("p11a", "ns11", "n11", 0, 0, 0, 0, 0, 0, nil, containers)
 		cr.SetMetrics("p11b", "ns11", "n11", 0, 0, 0, 0, 0, 0, nil, containers)
 
-		evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p11a", Namespace: "ns11"}})
+		evictPodByName(podView{Name: "p11a", Namespace: "ns11"})
 
 		count, err := testutil.GatherAndCount(prometheus.DefaultGatherer,
 			"ephemeral_storage_container_rootfs_used_bytes",
@@ -505,7 +493,7 @@ func TestRootfsLogsMetrics(t *testing.T) {
 		if count != 1 {
 			t.Errorf("expected 1 (p11b survives, same container name), got %d", count)
 		}
-		evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p11b", Namespace: "ns11"}})
+		evictPodByName(podView{Name: "p11b", Namespace: "ns11"})
 	})
 
 	t.Run("evictPodByName_crossNamespaceSafety", func(t *testing.T) {
@@ -520,7 +508,7 @@ func TestRootfsLogsMetrics(t *testing.T) {
 		cr.SetMetrics("dup-name", "dup-a", "n12", 0, 0, 0, 0, 0, 0, nil, containers)
 		cr.SetMetrics("dup-name", "dup-b", "n12", 0, 0, 0, 0, 0, 0, nil, containers)
 
-		evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dup-name", Namespace: "dup-a"}})
+		evictPodByName(podView{Name: "dup-name", Namespace: "dup-a"})
 
 		count, err := testutil.GatherAndCount(prometheus.DefaultGatherer,
 			"ephemeral_storage_container_rootfs_used_bytes",
@@ -531,7 +519,7 @@ func TestRootfsLogsMetrics(t *testing.T) {
 		if count != 1 {
 			t.Errorf("expected 1 (dup-b survives), got %d", count)
 		}
-		evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dup-name", Namespace: "dup-b"}})
+		evictPodByName(podView{Name: "dup-name", Namespace: "dup-b"})
 	})
 
 	t.Run("scrapeDriven_crossNamespace", func(t *testing.T) {
@@ -563,6 +551,6 @@ func TestRootfsLogsMetrics(t *testing.T) {
 		if count != 1 {
 			t.Errorf("expected 1 (dup-b survives scrape eviction of dup-a), got %d", count)
 		}
-		evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dup-name", Namespace: "dup-b"}})
+		evictPodByName(podView{Name: "dup-name", Namespace: "dup-b"})
 	})
 }

@@ -141,66 +141,89 @@ func TestTrimPodPassesThroughNonPods(t *testing.T) {
 	}
 }
 
-func TestTrimPodDropsUnusedFields(t *testing.T) {
+func TestTrimPodStoresPodView(t *testing.T) {
 	obj, err := trimPod(fullTestPod())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	p := obj.(*v1.Pod)
-	if p.Name != "p1" || p.Namespace != "ns1" || p.UID != "uid-1" || p.ResourceVersion != "42" {
-		t.Errorf("identity not kept: %+v", p.ObjectMeta)
+	p, ok := obj.(*podView)
+	if !ok {
+		t.Fatalf("trimPod returned %T, want *podView", obj)
 	}
-	if p.Labels != nil || p.Annotations != nil || p.ManagedFields != nil {
-		t.Errorf("metadata not trimmed: %+v", p.ObjectMeta)
+	if p.Name != "p1" || p.Namespace != "ns1" || p.NodeName != "node-1" || p.Phase != v1.PodRunning {
+		t.Errorf("unexpected identity/phase: %+v", p)
 	}
-	if p.Spec.NodeName != "node-1" || p.Status.Phase != v1.PodRunning || p.Status.PodIP != "" {
-		t.Errorf("unexpected spec/status: node=%q phase=%q ip=%q", p.Spec.NodeName, p.Status.Phase, p.Status.PodIP)
+	if len(p.Volumes) != 2 || p.Volumes[0].Name != "scratch" || p.Volumes[1].Name != "tmp" {
+		t.Errorf("want only emptyDir volumes, got %+v", p.Volumes)
 	}
-	if len(p.Spec.Volumes) != 2 || p.Spec.Volumes[0].Name != "scratch" || p.Spec.Volumes[1].Name != "tmp" {
-		t.Errorf("want only emptyDir volumes, got %+v", p.Spec.Volumes)
+	c := p.Containers[0]
+	if c.EphemeralLimit == nil || c.EphemeralLimit.Cmp(resource.MustParse("2Gi")) != 0 {
+		t.Errorf("ephemeral-storage limit = %v, want 2Gi", c.EphemeralLimit)
 	}
-	c := p.Spec.Containers[0]
-	if c.Image != "" || c.Env != nil {
-		t.Errorf("container not trimmed: %+v", c)
+	if len(c.VolumeMounts) != 3 || c.VolumeMounts[2] != (volumeMountView{Name: "cfg", MountPath: "/cfg"}) {
+		t.Errorf("unexpected volume mounts: %+v", c.VolumeMounts)
 	}
-	if len(c.Resources.Limits) != 1 {
-		t.Errorf("want only the ephemeral-storage limit, got %v", c.Resources.Limits)
+	if p.InitContainers[0].RestartPolicy != nil || p.InitContainers[0].EphemeralLimit != nil {
+		t.Errorf("plain init container gained fields: %+v", p.InitContainers[0])
 	}
-	if c.VolumeMounts[2].ReadOnly {
-		t.Errorf("volume mount not trimmed: %+v", c.VolumeMounts[2])
-	}
-	if p.Spec.InitContainers[1].RestartPolicy == nil {
+	if p.InitContainers[1].RestartPolicy == nil {
 		t.Error("sidecar restartPolicy dropped")
 	}
 }
 
-func TestTrimPodKeepsGetPodDataResult(t *testing.T) {
-	newCollector := func() Collector {
-		lookup := make(map[string]pod)
-		return Collector{
-			containerVolumeUsage:            true,
-			containerLimitsPercentage:       true,
-			containerVolumeLimitsPercentage: true,
-			lookup:                          &lookup,
-			lookupMutex:                     &sync.RWMutex{},
-		}
+func TestTrimPodGetPodDataResult(t *testing.T) {
+	lookup := make(map[string]pod)
+	cr := Collector{
+		containerVolumeUsage:            true,
+		containerLimitsPercentage:       true,
+		containerVolumeLimitsPercentage: true,
+		lookup:                          &lookup,
+		lookupMutex:                     &sync.RWMutex{},
 	}
-	full := fullTestPod()
-	obj, err := trimPod(full.DeepCopy())
+	obj, err := trimPod(fullTestPod())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	cr.getPodData(*obj.(*podView))
 
-	want := newCollector()
-	want.getPodData(*full)
-	got := newCollector()
-	got.getPodData(*obj.(*v1.Pod))
-
-	key := podKey("ns1", "p1")
-	if _, ok := (*want.lookup)[key]; !ok {
-		t.Fatal("full pod not recorded")
+	want := pod{containers: []container{
+		{
+			name:  "app",
+			limit: 2 * 1024 * 1024 * 1024,
+			emptyDirVolumes: []emptyDirVolumes{
+				{name: "scratch", mountPath: "/scratch", sizeLimit: 1024 * 1024 * 1024},
+				{name: "tmp", mountPath: "/tmp"},
+			},
+		},
+		{
+			name:            "sidecar",
+			limit:           512 * 1024 * 1024,
+			emptyDirVolumes: []emptyDirVolumes{{name: "tmp", mountPath: "/tmp"}},
+		},
+	}}
+	if got := lookup[podKey("ns1", "p1")]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("lookup = %+v, want %+v", got, want)
 	}
-	if !reflect.DeepEqual((*got.lookup)[key], (*want.lookup)[key]) {
-		t.Fatalf("trimmed pod lookup = %+v, want %+v", (*got.lookup)[key], (*want.lookup)[key])
+}
+
+func TestPodViewIsStorable(t *testing.T) {
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	obj, err := trimPod(fullTestPod())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := indexer.Add(obj); err != nil {
+		t.Fatalf("informer store rejected *podView: %v", err)
+	}
+	got, exists, err := indexer.GetByKey("ns1/p1")
+	if err != nil || !exists {
+		t.Fatalf("GetByKey(ns1/p1) exists=%v err=%v", exists, err)
+	}
+	if _, ok := got.(*podView); !ok {
+		t.Fatalf("stored %T, want *podView", got)
+	}
+	byNS, err := indexer.ByIndex(cache.NamespaceIndex, "ns1")
+	if err != nil || len(byNS) != 1 {
+		t.Fatalf("namespace index = %d items, err=%v", len(byNS), err)
 	}
 }

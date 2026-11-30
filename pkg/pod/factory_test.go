@@ -6,7 +6,6 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestFactory(t *testing.T) {
@@ -17,14 +16,11 @@ func TestFactory(t *testing.T) {
 			lookup:               &lookup,
 			lookupMutex:          &sync.RWMutex{},
 		}
-		p := v1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "test-pod", Namespace: "ns1"},
-			Status:     v1.PodStatus{Phase: v1.PodRunning},
-			Spec: v1.PodSpec{
-				Containers: []v1.Container{
-					{Name: "c1"},
-				},
-			},
+		p := podView{
+			Name:       "test-pod",
+			Namespace:  "ns1",
+			Phase:      v1.PodRunning,
+			Containers: []containerView{{Name: "c1"}},
 		}
 		cr.getPodData(p)
 		cr.lookupMutex.RLock()
@@ -47,9 +43,9 @@ func TestFactory(t *testing.T) {
 			lookup:      &lookup,
 			lookupMutex: &sync.RWMutex{},
 		}
-		p := v1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "pending-pod"},
-			Status:     v1.PodStatus{Phase: v1.PodPending},
+		p := podView{
+			Name:  "pending-pod",
+			Phase: v1.PodPending,
 		}
 		cr.getPodData(p)
 		cr.lookupMutex.RLock()
@@ -62,8 +58,8 @@ func TestFactory(t *testing.T) {
 
 	t.Run("getContainerData_no_flags", func(t *testing.T) {
 		cr := Collector{}
-		c := v1.Container{Name: "c1"}
-		p := v1.Pod{}
+		c := containerView{Name: "c1"}
+		p := podView{}
 		result := cr.getContainerData(c, p)
 		if result.name != "c1" {
 			t.Fatalf("expected c1, got %s", result.name)
@@ -78,15 +74,12 @@ func TestFactory(t *testing.T) {
 
 	t.Run("getContainerData_with_limit", func(t *testing.T) {
 		cr := Collector{containerLimitsPercentage: true}
-		c := v1.Container{
-			Name: "c1",
-			Resources: v1.ResourceRequirements{
-				Limits: v1.ResourceList{
-					v1.ResourceEphemeralStorage: resource.MustParse("2Gi"),
-				},
-			},
+		limit := resource.MustParse("2Gi")
+		c := containerView{
+			Name:           "c1",
+			EphemeralLimit: &limit,
 		}
-		p := v1.Pod{}
+		p := podView{}
 		result := cr.getContainerData(c, p)
 		if result.limit != 2*1024*1024*1024 {
 			t.Fatalf("expected limit 2147483648, got %f", result.limit)
@@ -95,16 +88,16 @@ func TestFactory(t *testing.T) {
 
 	t.Run("getContainerData_without_limit", func(t *testing.T) {
 		cr := Collector{containerLimitsPercentage: true}
-		c := v1.Container{
+		views := toContainerViews([]v1.Container{{
 			Name: "c1",
 			Resources: v1.ResourceRequirements{
 				Limits: v1.ResourceList{
 					v1.ResourceCPU: resource.MustParse("1"),
 				},
 			},
-		}
-		p := v1.Pod{}
-		result := cr.getContainerData(c, p)
+		}})
+		p := podView{}
+		result := cr.getContainerData(views[0], p)
 		if result.limit != 0 {
 			t.Fatalf("expected limit 0 when no ephemeral-storage limit, got %f", result.limit)
 		}
@@ -112,21 +105,17 @@ func TestFactory(t *testing.T) {
 
 	t.Run("getContainerData_with_volumes", func(t *testing.T) {
 		cr := Collector{containerVolumeUsage: true}
-		c := v1.Container{
+		c := containerView{
 			Name: "c1",
-			VolumeMounts: []v1.VolumeMount{
+			VolumeMounts: []volumeMountView{
 				{Name: "vol1", MountPath: "/data"},
 			},
 		}
-		p := v1.Pod{
-			Spec: v1.PodSpec{
-				Volumes: []v1.Volume{
-					{Name: "vol1", VolumeSource: v1.VolumeSource{
-						EmptyDir: &v1.EmptyDirVolumeSource{
-							SizeLimit: resource.NewQuantity(500*1024*1024, resource.BinarySI),
-						},
-					}},
-				},
+		p := podView{
+			Volumes: []volumeView{
+				{Name: "vol1", EmptyDir: &v1.EmptyDirVolumeSource{
+					SizeLimit: resource.NewQuantity(500*1024*1024, resource.BinarySI),
+				}},
 			},
 		}
 		result := cr.getContainerData(c, p)
@@ -146,19 +135,15 @@ func TestFactory(t *testing.T) {
 
 	t.Run("getContainerData_volumes_disabled", func(t *testing.T) {
 		cr := Collector{containerVolumeUsage: false}
-		c := v1.Container{
+		c := containerView{
 			Name: "c1",
-			VolumeMounts: []v1.VolumeMount{
+			VolumeMounts: []volumeMountView{
 				{Name: "vol1", MountPath: "/data"},
 			},
 		}
-		p := v1.Pod{
-			Spec: v1.PodSpec{
-				Volumes: []v1.Volume{
-					{Name: "vol1", VolumeSource: v1.VolumeSource{
-						EmptyDir: &v1.EmptyDirVolumeSource{},
-					}},
-				},
+		p := podView{
+			Volumes: []volumeView{
+				{Name: "vol1", EmptyDir: &v1.EmptyDirVolumeSource{}},
 			},
 		}
 		result := cr.getContainerData(c, p)
@@ -173,15 +158,17 @@ func TestFactory(t *testing.T) {
 			lookup:      &lookup,
 			lookupMutex: &sync.RWMutex{},
 		}
-		a := v1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "dup-name", Namespace: "dup-a"},
-			Status:     v1.PodStatus{Phase: v1.PodRunning},
-			Spec:       v1.PodSpec{Containers: []v1.Container{{Name: "ca"}}},
+		a := podView{
+			Name:       "dup-name",
+			Namespace:  "dup-a",
+			Phase:      v1.PodRunning,
+			Containers: []containerView{{Name: "ca"}},
 		}
-		b := v1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "dup-name", Namespace: "dup-b"},
-			Status:     v1.PodStatus{Phase: v1.PodRunning},
-			Spec:       v1.PodSpec{Containers: []v1.Container{{Name: "cb"}}},
+		b := podView{
+			Name:       "dup-name",
+			Namespace:  "dup-b",
+			Phase:      v1.PodRunning,
+			Containers: []containerView{{Name: "cb"}},
 		}
 		cr.getPodData(a)
 		cr.getPodData(b)
@@ -210,16 +197,15 @@ func TestFactory(t *testing.T) {
 			lookupMutex: &sync.RWMutex{},
 		}
 		always := v1.ContainerRestartPolicyAlways
-		p := v1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "sidecar-pod", Namespace: "ns1"},
-			Status:     v1.PodStatus{Phase: v1.PodRunning},
-			Spec: v1.PodSpec{
-				InitContainers: []v1.Container{
-					{Name: "init"},
-					{Name: "sidecar", RestartPolicy: &always},
-				},
-				Containers: []v1.Container{{Name: "c1"}},
+		p := podView{
+			Name:      "sidecar-pod",
+			Namespace: "ns1",
+			Phase:     v1.PodRunning,
+			InitContainers: []containerView{
+				{Name: "init"},
+				{Name: "sidecar", RestartPolicy: &always},
 			},
+			Containers: []containerView{{Name: "c1"}},
 		}
 		cr.getPodData(p)
 		cr.lookupMutex.RLock()
