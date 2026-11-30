@@ -47,7 +47,7 @@ fi
 # Use a while loop to repeatedly check the registry endpoint until health
 for _ in $(seq 1 60); do
   # Send a GET request to the endpoint and capture the HTTP status code
-  status_code=$(curl -s -o /dev/null -w "%{http_code}" "http://$(minikube ip):5000/v2/_catalog")
+  status_code=$(curl -s -o /dev/null -w "%{http_code}" "http://$(minikube ip):5000/v2/_catalog" || true)
 
   # Check if the status code is 200
   if [ "$status_code" -eq 200 ]; then

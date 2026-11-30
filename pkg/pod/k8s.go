@@ -9,6 +9,7 @@ import (
 	"github.com/jmcgrath207/k8s-ephemeral-storage-metrics/pkg/dev"
 	"github.com/rs/zerolog/log"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/tools/cache"
@@ -30,15 +31,52 @@ type emptyDirVolumes struct {
 	sizeLimit float64
 }
 
+// podView is the minimal Pod projection the exporter reads and the pod
+// informer caches. Readers take podView rather than v1.Pod, so a reader that
+// needs another field does not compile until it is added here and populated
+// in toPodView.
+type podView struct {
+	Name           string
+	Namespace      string
+	Phase          v1.PodPhase
+	NodeName       string
+	Containers     []containerView
+	InitContainers []containerView
+	Volumes        []volumeView
+}
+
+type containerView struct {
+	Name           string
+	RestartPolicy  *v1.ContainerRestartPolicy
+	EphemeralLimit *resource.Quantity
+	VolumeMounts   []volumeMountView
+}
+
+type volumeMountView struct {
+	Name      string
+	MountPath string
+}
+
+type volumeView struct {
+	Name     string
+	EmptyDir *v1.EmptyDirVolumeSource
+}
+
+// GetObjectMeta lets the informer store key and namespace-index podView
+// through meta.Accessor.
+func (p *podView) GetObjectMeta() metav1.Object {
+	return &metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace}
+}
+
 // Collector for pod data
-func (cr Collector) getPodData(p v1.Pod) {
-	if p.Status.Phase == "Running" {
+func (cr Collector) getPodData(p podView) {
+	if p.Phase == v1.PodRunning {
 		var collectContainers []container
 
-		for _, x := range p.Spec.Containers {
+		for _, x := range p.Containers {
 			collectContainers = append(collectContainers, cr.getContainerData(x, p))
 		}
-		for _, x := range p.Spec.InitContainers {
+		for _, x := range p.InitContainers {
 			if x.RestartPolicy != nil && *x.RestartPolicy == v1.ContainerRestartPolicyAlways {
 				collectContainers = append(collectContainers, cr.getContainerData(x, p))
 			}
@@ -68,8 +106,8 @@ func (cr Collector) initGetPodsData() {
 		listOpts.Continue = pods.Continue
 	}
 
-	for _, p := range allPods {
-		cr.getPodData(p)
+	for i := range allPods {
+		cr.getPodData(*toPodView(&allPods[i]))
 	}
 	cr.WaitGroup.Done()
 
@@ -96,18 +134,30 @@ func (cr Collector) podWatch() {
 	defer close(stopCh)
 	var sharedInformerFactory informers.SharedInformerFactory
 	if cr.deployAsDaemonSet {
-		sharedInformerFactory = informers.NewSharedInformerFactoryWithOptions(dev.Clientset, time.Duration(cr.sampleInterval)*time.Second, informers.WithTweakListOptions(func(options *metav1.ListOptions) {
+		sharedInformerFactory = informers.NewSharedInformerFactoryWithOptions(dev.Clientset, 0, informers.WithTweakListOptions(func(options *metav1.ListOptions) {
 			options.FieldSelector = fmt.Sprintf("spec.nodeName=%s", cr.currentNodeName)
 		}))
 	} else {
-		sharedInformerFactory = informers.NewSharedInformerFactory(dev.Clientset, time.Duration(cr.sampleInterval)*time.Second)
+		sharedInformerFactory = informers.NewSharedInformerFactory(dev.Clientset, 0)
 	}
 	podInformer := sharedInformerFactory.Core().V1().Pods().Informer()
+	if err := podInformer.SetTransform(trimPod); err != nil {
+		log.Err(err)
+		os.Exit(1)
+	}
 
 	// Define event handlers for Pod events
 	eventHandler := cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj interface{}) {
+			p, ok := obj.(*podView)
+			if !ok {
+				log.Error().Msgf("podWatch: AddFunc got unexpected type %T", obj)
+				return
+			}
+			cr.getPodData(*p)
+		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
-			p, ok := newObj.(*v1.Pod)
+			p, ok := newObj.(*podView)
 			if !ok {
 				log.Error().Msgf("podWatch: UpdateFunc got unexpected type %T", newObj)
 				return
@@ -115,18 +165,18 @@ func (cr Collector) podWatch() {
 			cr.getPodData(*p)
 		},
 		DeleteFunc: func(obj interface{}) {
-			p, ok := obj.(*v1.Pod)
+			p, ok := obj.(*podView)
 			if !ok {
 				// On a missed delete the informer delivers a DeletedFinalStateUnknown
-				// tombstone rather than the *v1.Pod; unwrap it before use to avoid a panic.
+				// tombstone rather than the *podView; unwrap it before use to avoid a panic.
 				tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
 				if !ok {
 					log.Error().Msgf("podWatch: DeleteFunc got unexpected type %T", obj)
 					return
 				}
-				p, ok = tombstone.Obj.(*v1.Pod)
+				p, ok = tombstone.Obj.(*podView)
 				if !ok {
-					log.Error().Msgf("podWatch: tombstone held non-Pod %T", tombstone.Obj)
+					log.Error().Msgf("podWatch: tombstone held non-podView %T", tombstone.Obj)
 					return
 				}
 			}
@@ -158,24 +208,69 @@ func (cr Collector) podWatch() {
 
 }
 
+// trimPod is the pod informer transform. It stores a *podView instead of the
+// full Pod, so the informer cache holds only what the readers use.
+func trimPod(obj interface{}) (interface{}, error) {
+	p, ok := obj.(*v1.Pod)
+	if !ok {
+		return obj, nil
+	}
+	return toPodView(p), nil
+}
+
+func toPodView(p *v1.Pod) *podView {
+	view := &podView{
+		Name:           p.Name,
+		Namespace:      p.Namespace,
+		Phase:          p.Status.Phase,
+		NodeName:       p.Spec.NodeName,
+		Containers:     toContainerViews(p.Spec.Containers),
+		InitContainers: toContainerViews(p.Spec.InitContainers),
+	}
+	for _, v := range p.Spec.Volumes {
+		if v.EmptyDir != nil {
+			view.Volumes = append(view.Volumes, volumeView{Name: v.Name, EmptyDir: v.EmptyDir})
+		}
+	}
+	return view
+}
+
+func toContainerViews(cs []v1.Container) []containerView {
+	if len(cs) == 0 {
+		return nil
+	}
+	out := make([]containerView, len(cs))
+	for i, c := range cs {
+		out[i] = containerView{Name: c.Name, RestartPolicy: c.RestartPolicy}
+		if q, ok := c.Resources.Limits[v1.ResourceEphemeralStorage]; ok {
+			out[i].EphemeralLimit = &q
+		}
+		if len(c.VolumeMounts) > 0 {
+			out[i].VolumeMounts = make([]volumeMountView, len(c.VolumeMounts))
+			for j, m := range c.VolumeMounts {
+				out[i].VolumeMounts[j] = volumeMountView{Name: m.Name, MountPath: m.MountPath}
+			}
+		}
+	}
+	return out
+}
+
 // Collector for container data
-func (cr Collector) getContainerData(c v1.Container, p v1.Pod) container {
+func (cr Collector) getContainerData(c containerView, p podView) container {
 
 	setContainer := container{}
 	setContainer.name = c.Name
-	matchKey := v1.ResourceName("ephemeral-storage")
 
-	if (cr.containerVolumeUsage || cr.containerVolumeLimitsPercentage) && p.Spec.Volumes != nil {
+	if (cr.containerVolumeUsage || cr.containerVolumeLimitsPercentage) && p.Volumes != nil {
 		collectMounts := false
 
 		podMountsMap := make(map[string]float64)
-		for _, v := range p.Spec.Volumes {
-			if v.VolumeSource.EmptyDir != nil {
+		for _, v := range p.Volumes {
+			if v.EmptyDir != nil {
 				podMountsMap[v.Name] = 0
 				collectMounts = true
-				if v.VolumeSource.EmptyDir.SizeLimit != nil {
-					podMountsMap[v.Name] = v.VolumeSource.EmptyDir.SizeLimit.AsApproximateFloat64()
-					collectMounts = true
+				if v.EmptyDir.SizeLimit != nil {
+					podMountsMap[v.Name] = v.EmptyDir.SizeLimit.AsApproximateFloat64()
 				}
 			}
 		}
@@ -194,13 +289,8 @@ func (cr Collector) getContainerData(c v1.Container, p v1.Pod) container {
 		}
 
 	}
-	if cr.containerLimitsPercentage {
-		for key, val := range c.Resources.Limits {
-			if key == matchKey {
-				setContainer.limit = val.AsApproximateFloat64()
-				break
-			}
-		}
+	if cr.containerLimitsPercentage && c.EphemeralLimit != nil {
+		setContainer.limit = c.EphemeralLimit.AsApproximateFloat64()
 	}
 	return setContainer
 }

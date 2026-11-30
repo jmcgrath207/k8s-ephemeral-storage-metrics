@@ -9,8 +9,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
-	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var (
@@ -559,7 +557,7 @@ func (cr Collector) SetMetrics(podName string, podNamespace string, nodeName str
 }
 
 // Evicts exporter metrics by pod and container name
-func evictPodByName(p v1.Pod) {
+func evictPodByName(p podView) {
 	start := time.Now()
 	match := prometheus.Labels{"pod_name": p.Name, "pod_namespace": p.Namespace}
 	podGaugeVec.DeletePartialMatch(match)
@@ -649,7 +647,7 @@ func EvictStalePods(nodeName string, currentPods []string) {
 			if misses >= scrapeMissTolerance {
 				ns, name := splitPodKey(key)
 				log.Info().Msgf("Scrape-driven eviction: pod %s/%s on node %s missing %d scrapes, evicting", ns, name, nodeName, misses)
-				evictPodByName(v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}})
+				evictPodByName(podView{Name: name, Namespace: ns})
 				delete(tracker.lastSeen, key)
 			} else {
 				tracker.lastSeen[key] = misses
