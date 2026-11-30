@@ -81,3 +81,13 @@ affinity: {}
 tolerations: []
 
 
+
+extraEnv:
+  - name: GOMEMLIMIT
+    valueFrom:
+      resourceFieldRef:
+        resource: limits.memory
+  - name: GOGC
+    value: "50"
+  - name: RELEASE_NAME
+    value: "{{ .Release.Name }}"

@@ -89,7 +89,7 @@ spec:
             timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
           {{- with .Values.containerSecurityContext }}
           securityContext:
-            {{- toYaml . | nindent 12 }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
           {{- end }}
           env:
             - name: DEPLOY_TYPE
@@ -185,4 +185,7 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+              {{- end }}
+              {{- with .Values.extraEnv }}
+            {{- tpl (toYaml .) $ | nindent 12 }}
               {{- end }}
