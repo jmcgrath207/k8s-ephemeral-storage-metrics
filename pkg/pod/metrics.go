@@ -556,7 +556,9 @@ func (cr Collector) SetMetrics(podName string, podNamespace string, nodeName str
 	}
 }
 
-// Evicts exporter metrics by pod and container name
+// evictPodByName evicts exporter metrics by pod and container name. It
+// reads only p.Name and p.Namespace from the podView contract; if you add
+// a read of another field, add it to podView and toPodView first.
 func evictPodByName(p podView) {
 	start := time.Now()
 	match := prometheus.Labels{"pod_name": p.Name, "pod_namespace": p.Namespace}
@@ -622,9 +624,8 @@ func EvictPodByNode(deleteLabel *prometheus.Labels) {
 // from the kubelet stats summary for scrapeMissTolerance consecutive scrapes.
 //
 // Each scrape passes the current set of namespace/name keys from the stats
-// summary. Pods present in the summary reset their miss count to 0. Pods
-// absent increment their miss count; when it reaches scrapeMissTolerance,
-// the pod's metrics are evicted and the pod is removed from the tracker.
+// summary; EvictStalePods constructs a minimal podView{Name, Namespace} for
+// eviction, which is all evictPodByName reads.
 //
 // Query failures (node unreachable) do not call this function — the caller
 // returns early on error, so miss counts are not incremented spuriously.

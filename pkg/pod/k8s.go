@@ -32,9 +32,14 @@ type emptyDirVolumes struct {
 }
 
 // podView is the minimal Pod projection the exporter reads and the pod
-// informer caches. Readers take podView rather than v1.Pod, so a reader that
-// needs another field does not compile until it is added here and populated
-// in toPodView.
+// informer caches. It is the single source of truth for what trimPod
+// preserves: if a reader needs a new Pod field, add it here (or on a
+// sub-view) AND populate it in toPodView, or it will be zero in the
+// informer cache.
+//
+// NodeName is kept for future DaemonSet-mode filtering even though no
+// current reader uses it; do not drop it without checking the DaemonSet
+// watch path.
 type podView struct {
 	Name           string
 	Namespace      string
@@ -45,6 +50,8 @@ type podView struct {
 	Volumes        []volumeView
 }
 
+// containerView is the per-container projection kept by podView. Add a
+// field here AND in toContainerViews if a reader needs it.
 type containerView struct {
 	Name           string
 	RestartPolicy  *v1.ContainerRestartPolicy
@@ -52,23 +59,33 @@ type containerView struct {
 	VolumeMounts   []volumeMountView
 }
 
+// volumeMountView is the per-volume-mount projection kept by containerView.
 type volumeMountView struct {
 	Name      string
 	MountPath string
 }
 
+// volumeView is the per-volume projection kept by podView; only emptyDir
+// volumes are retained because that is the only volume source the
+// container_volume_* metrics read.
 type volumeView struct {
 	Name     string
 	EmptyDir *v1.EmptyDirVolumeSource
 }
 
-// GetObjectMeta lets the informer store key and namespace-index podView
-// through meta.Accessor.
+// GetObjectMeta lets the informer store and namespace-index *podView
+// through meta.Accessor (MetaNamespaceKeyFunc / MetaNamespaceIndexFunc).
+// It returns a minimal ObjectMeta so Labels/Annotations and other fields
+// are not re-exposed as compilable fields on the projection.
 func (p *podView) GetObjectMeta() metav1.Object {
 	return &metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace}
 }
 
-// Collector for pod data
+// getPodData builds the per-pod lookup entry the percentage metrics read
+// from a podView. It reads Phase, Containers, InitContainers (filtered to
+// RestartPolicy=Always), and—through getContainerData—Volumes and the
+// container fields listed on containerView. If you add a read of a Pod
+// field not on podView, add it to podView and toPodView first.
 func (cr Collector) getPodData(p podView) {
 	if p.Phase == v1.PodRunning {
 		var collectContainers []container
@@ -208,8 +225,10 @@ func (cr Collector) podWatch() {
 
 }
 
-// trimPod is the pod informer transform. It stores a *podView instead of the
-// full Pod, so the informer cache holds only what the readers use.
+// trimPod is the pod informer transform. It stores a *podView instead
+// of the full Pod, so the informer cache holds only what the readers use.
+// Non-Pod objects (e.g. cache.DeletedFinalStateUnknown tombstones) are
+// passed through unchanged so the DeleteFunc can unwrap them itself.
 func trimPod(obj interface{}) (interface{}, error) {
 	p, ok := obj.(*v1.Pod)
 	if !ok {
@@ -218,6 +237,10 @@ func trimPod(obj interface{}) (interface{}, error) {
 	return toPodView(p), nil
 }
 
+// toPodView projects a *v1.Pod into a *podView, keeping exactly the fields
+// listed on podView and its sub-views. It is the populate side of the
+// podView contract: every field on podView must be set here, and every
+// field read by getPodData/getContainerData must be on podView.
 func toPodView(p *v1.Pod) *podView {
 	view := &podView{
 		Name:           p.Name,
@@ -235,6 +258,8 @@ func toPodView(p *v1.Pod) *podView {
 	return view
 }
 
+// toContainerViews is the per-container populate side of the containerView
+// contract; see toPodView.
 func toContainerViews(cs []v1.Container) []containerView {
 	if len(cs) == 0 {
 		return nil
@@ -255,7 +280,11 @@ func toContainerViews(cs []v1.Container) []containerView {
 	return out
 }
 
-// Collector for container data
+// getContainerData builds the per-container lookup entry the percentage
+// metrics read from a containerView. It reads Name, EphemeralLimit,
+// VolumeMounts (Name, MountPath), and—through p.Volumes—the volumeView
+// emptyDir size limits. If you add a read of a field not on containerView
+// or podView, add it there and in toPodView/toContainerViews first.
 func (cr Collector) getContainerData(c containerView, p podView) container {
 
 	setContainer := container{}

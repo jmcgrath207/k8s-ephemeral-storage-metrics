@@ -80,6 +80,11 @@ func TestGetPodsListOptions(t *testing.T) {
 	}
 }
 
+// fullTestPod returns a *v1.Pod that sets a non-zero value on every field
+// the podView readers (getPodData, getContainerData, evictPodByName) read.
+// TestTrimPodGetPodDataResult uses it to assert that trimPod preserves
+// those fields; if you add a reader field, extend this fixture to set it
+// non-zero so a trim that drops it fails the test.
 func fullTestPod() *v1.Pod {
 	always := v1.ContainerRestartPolicyAlways
 	sizeLimit := resource.MustParse("1Gi")
