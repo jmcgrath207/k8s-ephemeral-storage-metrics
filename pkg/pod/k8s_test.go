@@ -80,6 +80,11 @@ func TestGetPodsListOptions(t *testing.T) {
 	}
 }
 
+// fullTestPod returns a *v1.Pod that sets a non-zero value on every field
+// the podView readers (getPodData, getContainerData, evictPodByName) read.
+// TestTrimPodGetPodDataResult uses it to assert that trimPod preserves
+// those fields; if you add a reader field, extend this fixture to set it
+// non-zero so a trim that drops it fails the test.
 func fullTestPod() *v1.Pod {
 	always := v1.ContainerRestartPolicyAlways
 	sizeLimit := resource.MustParse("1Gi")
@@ -204,6 +209,151 @@ func TestTrimPodGetPodDataResult(t *testing.T) {
 	if got := lookup[podKey("ns1", "p1")]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("lookup = %+v, want %+v", got, want)
 	}
+}
+
+// TestToPodViewFieldDrops asserts that dropping each field populated by
+// toPodView/toContainerViews produces a detectable difference in the
+// getPodData lookup entry. It guards the podView contract: if a future
+// change drops a field from the projection that a reader needs, this test
+// fails. Each subtest zeroes one field in a fresh podView and expects the
+// resulting lookup to diverge from the baseline.
+func TestToPodViewFieldDrops(t *testing.T) {
+	want := pod{containers: []container{
+		{
+			name:  "app",
+			limit: 2 * 1024 * 1024 * 1024,
+			emptyDirVolumes: []emptyDirVolumes{
+				{name: "scratch", mountPath: "/scratch", sizeLimit: 1024 * 1024 * 1024},
+				{name: "tmp", mountPath: "/tmp"},
+			},
+		},
+		{
+			name:            "sidecar",
+			limit:           512 * 1024 * 1024,
+			emptyDirVolumes: []emptyDirVolumes{{name: "tmp", mountPath: "/tmp"}},
+		},
+	}}
+
+	// runGetPodData builds a fresh Collector, runs getPodData on v, and
+	// returns the lookup entry for ns1/p1. Each subtest gets an isolated
+	// Collector so mutations don't leak.
+	runGetPodData := func(v podView) (pod, bool) {
+		lookup := make(map[string]pod)
+		cr := Collector{
+			containerVolumeUsage:            true,
+			containerLimitsPercentage:       true,
+			containerVolumeLimitsPercentage: true,
+			lookup:                          &lookup,
+			lookupMutex:                     &sync.RWMutex{},
+		}
+		cr.getPodData(v)
+		got, ok := lookup[podKey("ns1", "p1")]
+		return got, ok
+	}
+
+	// checkDivergence fails if the entry matches the baseline; dropping a
+	// field that a reader uses must change the lookup.
+	checkDivergence := func(t *testing.T, v podView, desc string) {
+		t.Helper()
+		got, ok := runGetPodData(v)
+		if !ok {
+			t.Fatalf("%s: lookup entry missing, expected divergence from baseline", desc)
+		}
+		if reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: lookup matched baseline; dropping the field did not change the entry", desc)
+		}
+	}
+
+	// checkMissing fails if the entry is present (Phase != Running).
+	checkMissing := func(t *testing.T, v podView, desc string) {
+		t.Helper()
+		if _, ok := runGetPodData(v); ok {
+			t.Fatalf("%s: expected lookup entry absent (pod not Running), got present", desc)
+		}
+	}
+
+	// freshView returns a fresh *podView from fullTestPod so each subtest
+	// mutates its own copy; a shared base would leak slice-header mutations
+	// through the shared backing arrays.
+	freshView := func() podView {
+		return *toPodView(fullTestPod())
+	}
+
+	// Baseline: the full projection must match want.
+	t.Run("baseline_matches", func(t *testing.T) {
+		got, ok := runGetPodData(freshView())
+		if !ok {
+			t.Fatal("baseline lookup entry missing")
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("baseline lookup = %+v, want %+v", got, want)
+		}
+	})
+
+	// Pod-level fields.
+	t.Run("drop_Phase", func(t *testing.T) {
+		v := freshView()
+		v.Phase = v1.PodPending
+		checkMissing(t, v, "Phase=Pending")
+	})
+	t.Run("drop_Containers", func(t *testing.T) {
+		v := freshView()
+		v.Containers = nil
+		checkDivergence(t, v, "Containers=nil")
+	})
+	t.Run("drop_InitContainers", func(t *testing.T) {
+		v := freshView()
+		v.InitContainers = nil
+		checkDivergence(t, v, "InitContainers=nil")
+	})
+	t.Run("drop_Volumes", func(t *testing.T) {
+		v := freshView()
+		v.Volumes = nil
+		checkDivergence(t, v, "Volumes=nil")
+	})
+
+	// Container-level fields: drop on the app container (index 0).
+	t.Run("drop_container_Name", func(t *testing.T) {
+		v := freshView()
+		v.Containers[0].Name = ""
+		checkDivergence(t, v, `Containers[0].Name=""`)
+	})
+	t.Run("drop_container_EphemeralLimit", func(t *testing.T) {
+		v := freshView()
+		v.Containers[0].EphemeralLimit = nil
+		checkDivergence(t, v, "Containers[0].EphemeralLimit=nil")
+	})
+	t.Run("drop_container_VolumeMounts", func(t *testing.T) {
+		v := freshView()
+		v.Containers[0].VolumeMounts = nil
+		checkDivergence(t, v, "Containers[0].VolumeMounts=nil")
+	})
+	t.Run("drop_volume_mount_MountPath", func(t *testing.T) {
+		v := freshView()
+		v.Containers[0].VolumeMounts[0].MountPath = ""
+		checkDivergence(t, v, `Containers[0].VolumeMounts[0].MountPath=""`)
+	})
+
+	// Volume-level fields: drop the emptyDir SizeLimit on scratch.
+	t.Run("drop_volume_EmptyDir", func(t *testing.T) {
+		v := freshView()
+		v.Volumes[0].EmptyDir = nil
+		checkDivergence(t, v, "Volumes[0].EmptyDir=nil")
+	})
+	t.Run("drop_volume_EmptyDirSizeLimit", func(t *testing.T) {
+		v := freshView()
+		v.Volumes[0].EmptyDir.SizeLimit = nil
+		checkDivergence(t, v, "Volumes[0].EmptyDir.SizeLimit=nil")
+	})
+
+	// Sidecar-specific: drop RestartPolicy on the init container (index 1).
+	// getPodData filters InitContainers to RestartPolicy=Always, so clearing
+	// it removes the sidecar from the lookup.
+	t.Run("drop_sidecar_RestartPolicy", func(t *testing.T) {
+		v := freshView()
+		v.InitContainers[1].RestartPolicy = nil
+		checkDivergence(t, v, "InitContainers[1].RestartPolicy=nil")
+	})
 }
 
 func TestPodViewIsStorable(t *testing.T) {
