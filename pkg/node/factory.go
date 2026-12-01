@@ -47,7 +47,7 @@ func NewCollector(sampleInterval int64) Node {
 	nodeLabelSelector := dev.GetEnv("NODE_LABEL_SELECTOR", "")
 	queryMissTolerance, _ := strconv.Atoi(dev.GetEnv("SCRAPE_MISS_TOLERANCE", "2"))
 	if queryMissTolerance < 1 {
-		queryMissTolerance = 2
+		queryMissTolerance = 1
 	}
 	set := mapset.NewSet[string]()
 	mp := &sync.Map{}
