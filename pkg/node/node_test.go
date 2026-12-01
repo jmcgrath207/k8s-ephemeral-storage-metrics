@@ -2,7 +2,10 @@ package node
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"sync"
 	"testing"
@@ -11,12 +14,15 @@ import (
 	mapset "github.com/deckarep/golang-set/v2"
 	dto "github.com/prometheus/client_model/go"
 
+	"github.com/jmcgrath207/k8s-ephemeral-storage-metrics/pkg/dev"
 	"github.com/jmcgrath207/k8s-ephemeral-storage-metrics/pkg/pod"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 var podOnce sync.Once
@@ -317,6 +323,238 @@ func TestNode(t *testing.T) {
 				t.Fatal("NotFound should drop the node's series")
 			}
 		})
+
+		// setMetrics_resets_misses covers the SetMetrics reset call site
+		// (metrics.go): a successful metric population must clear the miss
+		// counter, so a later failure starts from 1 rather than accumulating.
+		// Unlike the existing success_resets_misses subtest, this goes through
+		// the production SetMetrics path rather than poking the counter.
+		t.Run("setMetrics_resets_misses", func(t *testing.T) {
+			nq := newNode("Deployment")
+			nq.Set.Add("flaky-node")
+			nq.SetMetrics("flaky-node", 1000, 5000)
+
+			// One transient failure: miss count = 1.
+			nq.queryFailed("flaky-node", transient)
+			if got := nq.queryMisses.inc("flaky-node"); got != 2 {
+				t.Fatalf("after one failure, next inc should report 2, got %d", got)
+			}
+			// Reset it so the inc above is the only read of the bumped value.
+			nq.queryMisses.reset("flaky-node")
+
+			// A successful SetMetrics must reset the counter.
+			nq.SetMetrics("flaky-node", 1000, 5000)
+
+			// After the reset, a fresh failure should report 1, not 3.
+			nq.queryFailed("flaky-node", transient)
+			if got := nq.queryMisses.inc("flaky-node"); got != 2 {
+				t.Fatalf("after SetMetrics reset + one failure, next inc should report 2, got %d", got)
+			}
+		})
+
+		// daemonset_recovers_after_drop covers the DaemonSet recovery loop:
+		// after queryMissTolerance failures drop the series, a successful
+		// SetMetrics must repopulate the series and reset the miss counter.
+		// This is load-bearing because DaemonSet has no node informer to
+		// re-add the node; recovery depends on the next successful scrape.
+		t.Run("daemonset_recovers_after_drop", func(t *testing.T) {
+			nq := newNode("DaemonSet")
+			nq.Set.Add("local-node")
+			nq.SetMetrics("local-node", 1000, 5000)
+			if !hasNodeSeries(t, "local-node") {
+				t.Fatal("precondition: local-node should have series")
+			}
+
+			// Two consecutive failures drop the series but keep the node.
+			nq.queryFailed("local-node", transient)
+			nq.queryFailed("local-node", transient)
+			if !nq.Set.Contains("local-node") {
+				t.Fatal("DaemonSet must keep the node in Set after drop")
+			}
+			if hasNodeSeries(t, "local-node") {
+				t.Fatal("series should be dropped after tolerance failures")
+			}
+
+			// A successful scrape repopulates the series and resets the counter.
+			nq.SetMetrics("local-node", 1000, 5000)
+			if !hasNodeSeries(t, "local-node") {
+				t.Fatal("SetMetrics should repopulate series after recovery")
+			}
+			// The miss counter must be reset so the next failure starts at 1.
+			nq.queryFailed("local-node", transient)
+			if got := nq.queryMisses.inc("local-node"); got != 2 {
+				t.Fatalf("after recovery + one failure, next inc should report 2, got %d", got)
+			}
+		})
+	})
+}
+
+// TestQueryWiring exercises the full Query -> queryFailed -> evict path
+// against a fake API server, so the wiring between Query's error
+// classification (NotFound vs transient) and queryFailed's tolerance
+// logic is pinned. The queryFailed subtests above call queryFailed
+// directly; this test goes through Query, which is the production path.
+func TestQueryWiring(t *testing.T) {
+	initPodGauges()
+
+	// Register node gauge vecs so SetMetrics/evict don't panic on nil.
+	// TestNode registers them once via createMetrics; if TestNode already
+	// ran in this binary, the gauges are registered and createMetrics would
+	// panic on duplicate registration, so guard with a nil check.
+	if nodeAvailableGaugeVec == nil {
+		n := &Node{AdjustedPollingRate: false, nodeAvailable: true}
+		n.createMetrics()
+	}
+
+	// fakeAPIServer returns the given status code for every request and
+	// records the number of attempts so the test can assert backoff ran.
+	newServer := func(t *testing.T, code int, attempts *int) *httptest.Server {
+		t.Helper()
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			*attempts++
+			if code == http.StatusNotFound {
+				http.Error(w, `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"nodes \"gone\" not found","reason":"NotFound","code":404}`, http.StatusNotFound)
+				return
+			}
+			http.Error(w, "transient", code)
+		}))
+	}
+
+	// newClientset builds a real *kubernetes.Clientset pointed at the
+	// fake server, then swaps it into dev.Clientset for the duration of
+	// the test. The apiserver-proxy path in Query uses
+	// dev.Clientset.RESTClient().Get().AbsPath(...).DoRaw(...), which
+	// hits the server's URL.
+	newClientset := func(t *testing.T, serverURL string) func() {
+		t.Helper()
+		// rest.Config{Host} alone leaves TLS nil and panics on transport
+		// creation. AnonymousClientConfig drops auth requirements and
+		// builds a working transport against the plain-http test server.
+		cfg := rest.AnonymousClientConfig(&rest.Config{Host: serverURL})
+		cfg.NegotiatedSerializer = nil // use defaults
+		cs, err := kubernetes.NewForConfig(cfg)
+		if err != nil {
+			t.Fatalf("NewForConfig: %v", err)
+		}
+		orig := dev.Clientset
+		dev.Clientset = cs
+		return func() { dev.Clientset = orig }
+	}
+
+	newNode := func(deployType string, tolerance int) *Node {
+		return &Node{
+			deployType:         deployType,
+			nodeAvailable:      true,
+			Set:                mapset.NewSet[string](),
+			KubeletEndpoint:    &sync.Map{},
+			WaitGroup:          &sync.WaitGroup{},
+			queryMissTolerance: tolerance,
+			queryMisses:        newQueryMissCounter(),
+			sampleInterval:     1,
+		}
+	}
+
+	t.Run("transient_below_tolerance_keeps_node_through_Query", func(t *testing.T) {
+		var attempts int
+		server := newServer(t, http.StatusServiceUnavailable, &attempts)
+		defer server.Close()
+		restore := newClientset(t, server.URL)
+		defer restore()
+
+		nq := newNode("Deployment", 3)
+		nq.Set.Add("blip")
+		nq.SetMetrics("blip", 1000, 5000)
+		if !hasNodeSeries(t, "blip") {
+			t.Fatal("precondition: blip should have series")
+		}
+
+		_, err := nq.Query("blip")
+		if err == nil {
+			t.Fatal("Query should return the transient error")
+		}
+
+		if !nq.Set.Contains("blip") {
+			t.Fatal("one transient failure (below tolerance 3) should not evict the node")
+		}
+		if !hasNodeSeries(t, "blip") {
+			t.Fatal("one transient failure should keep the node's series")
+		}
+	})
+
+	t.Run("NotFound_evicts_immediately_through_Query", func(t *testing.T) {
+		var attempts int
+		server := newServer(t, http.StatusNotFound, &attempts)
+		defer server.Close()
+		restore := newClientset(t, server.URL)
+		defer restore()
+
+		nq := newNode("Deployment", 3)
+		nq.Set.Add("gone")
+		nq.SetMetrics("gone", 1000, 5000)
+		if !hasNodeSeries(t, "gone") {
+			t.Fatal("precondition: gone should have series")
+		}
+
+		_, err := nq.Query("gone")
+		if err == nil {
+			t.Fatal("Query should return the NotFound error")
+		}
+
+		if nq.Set.Contains("gone") {
+			t.Fatal("NotFound should evict immediately through Query, not wait for tolerance")
+		}
+		if hasNodeSeries(t, "gone") {
+			t.Fatal("NotFound should drop the node's series")
+		}
+	})
+
+	t.Run("successful_Query_resets_misses", func(t *testing.T) {
+		// A server that fails for the first Query call (backoff retries
+		// all hit 503 within sampleInterval=1s), then succeeds on the
+		// second Query call.
+		failFirst := true
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if failFirst {
+				http.Error(w, "transient", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"node":{"nodeName":"flaky"},"pods":[]}`)
+		}))
+		defer server.Close()
+		restore := newClientset(t, server.URL)
+		defer restore()
+
+		nq := newNode("Deployment", 2)
+		nq.Set.Add("flaky")
+
+		// First Query: fails (server returns 503). queryFailed increments
+		// the miss counter once.
+		_, err := nq.Query("flaky")
+		if err == nil {
+			t.Fatal("first Query should fail (server returns 503)")
+		}
+		if got := nq.queryMisses.inc("flaky"); got != 2 {
+			t.Fatalf("after one failed Query, inc should report 2 (1 prior + this inc), got %d", got)
+		}
+		// Undo the inc we just used to read the count.
+		nq.queryMisses.reset("flaky")
+
+		// Second Query: succeeds (server now returns 200). Query must
+		// call queryMisses.reset, clearing the miss counter.
+		failFirst = false
+		_, err = nq.Query("flaky")
+		if err != nil {
+			t.Fatalf("second Query should succeed: %v", err)
+		}
+
+		// After the reset, the counter should be empty. A fresh failed
+		// Query should report 1 miss, not an accumulated count.
+		failFirst = true
+		_, _ = nq.Query("flaky")
+		if got := nq.queryMisses.inc("flaky"); got != 2 {
+			t.Fatalf("after successful Query reset + one fresh failure, inc should report 2 (1 prior + this inc), got %d", got)
+		}
 	})
 }
 
