@@ -8,6 +8,28 @@ entries:
           url: https://github.com/jmcgrath207/k8s-ephemeral-storage-metrics
       artifacthub.io/prerelease: "false"
     apiVersion: v2
+    appVersion: 1.22.0
+    created: "2026-12-01T01:15:03.016185725-06:00"
+    description: Ephemeral storage metrics for prometheus operator.
+    digest: 73acb8ea2b9afb3db67d83b93da156f57b26f3c6ccb3d65348c134263b2ecdf3
+    home: https://github.com/jmcgrath207/k8s-ephemeral-storage-metrics
+    keywords:
+    - kubernetes
+    - metrics
+    kubeVersion: '>=1.21.0-0'
+    name: k8s-ephemeral-storage-metrics
+    sources:
+    - https://github.com/jmcgrath207/k8s-ephemeral-storage-metrics
+    urls:
+    - https://github.com/jmcgrath207/k8s-ephemeral-storage-metrics/releases/download/1.22.0/k8s-ephemeral-storage-metrics-1.22.0.tgz
+    version: 1.22.0
+  - annotations:
+      artifacthub.io/license: MIT
+      artifacthub.io/links: |
+        - name: Documentation
+          url: https://github.com/jmcgrath207/k8s-ephemeral-storage-metrics
+      artifacthub.io/prerelease: "false"
+    apiVersion: v2
     appVersion: 1.21.5
     created: "2026-11-29T22:24:09.192071075-06:00"
     description: Ephemeral storage metrics for prometheus operator.
@@ -1255,4 +1277,4 @@ entries:
     urls:
     - https://github.com/jmcgrath207/k8s-ephemeral-storage-metrics/releases/download/1.0.0/k8s-ephemeral-storage-metrics-1.0.0.tgz
     version: 1.0.0
-generated: "2026-11-29T22:24:09.189563108-06:00"
+generated: "2026-12-01T01:15:03.015154217-06:00"
