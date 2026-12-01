@@ -30,6 +30,8 @@ type Node struct {
 	Set                     mapset.Set[string]
 	KubeletEndpoint         *sync.Map // key=nodeName val=kubeletEndpoint
 	WaitGroup               *sync.WaitGroup
+	queryMissTolerance      int
+	queryMisses             *queryMissCounter
 }
 
 func NewCollector(sampleInterval int64) Node {
@@ -43,6 +45,10 @@ func NewCollector(sampleInterval int64) Node {
 	scrapeFromKubelet, _ := strconv.ParseBool(dev.GetEnv("SCRAPE_FROM_KUBELET", "false"))
 	kubeletReadOnlyPort, _ := strconv.Atoi(dev.GetEnv("KUBELET_READONLY_PORT", "0"))
 	nodeLabelSelector := dev.GetEnv("NODE_LABEL_SELECTOR", "")
+	queryMissTolerance, _ := strconv.Atoi(dev.GetEnv("SCRAPE_MISS_TOLERANCE", "2"))
+	if queryMissTolerance < 1 {
+		queryMissTolerance = 2
+	}
 	set := mapset.NewSet[string]()
 	mp := &sync.Map{}
 
@@ -65,6 +71,8 @@ func NewCollector(sampleInterval int64) Node {
 		Set:                     set,
 		KubeletEndpoint:         mp,
 		WaitGroup:               &waitGroup,
+		queryMissTolerance:      queryMissTolerance,
+		queryMisses:             newQueryMissCounter(),
 	}
 	node.createMetrics()
 

@@ -14,6 +14,7 @@ import (
 	"github.com/jmcgrath207/k8s-ephemeral-storage-metrics/pkg/dev"
 	"github.com/rs/zerolog/log"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/tools/cache"
@@ -53,6 +54,9 @@ func (n *Node) Query(node string) ([]byte, error) {
 		var err error
 		if !n.scrapeFromKubelet || n.deployType != "Deployment" {
 			content, err = dev.Clientset.RESTClient().Get().AbsPath(fmt.Sprintf("/api/v1/nodes/%s/proxy/stats/summary", node)).DoRaw(context.Background())
+			if apierrors.IsNotFound(err) {
+				return backoff.Permanent(err)
+			}
 			if err != nil {
 				return err
 			}
@@ -85,13 +89,11 @@ func (n *Node) Query(node string) ([]byte, error) {
 	err := backoff.Retry(operation, bo)
 
 	if err != nil {
-		log.Warn().Msg(fmt.Sprintf("Failed to fetched proxy stats from node: %s Error: %v", node, err))
-		// Assume the node status is not ready so evict all pods tracked by that node. The Update func in the Node Watcher
-		// will pick the node back up for monitoring again, once the kubelet status reports back ready.
-		n.evict(node)
+		n.queryFailed(node, err)
 		return nil, err
 	}
 
+	n.queryMisses.reset(node)
 	return content, nil
 
 }
