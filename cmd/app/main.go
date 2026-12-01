@@ -97,7 +97,7 @@ func setMetricsFromSummary(nodeName string, content []byte) error {
 		inodesFree := p.EphemeralStorage.InodesFree
 		inodesUsed := p.EphemeralStorage.InodesUsed
 		if podNamespace == "" || (usedBytes == 0 && availableBytes == 0 && capacityBytes == 0 && inodes == 0 && inodesFree == 0 && inodesUsed == 0) {
-			log.Warn().Msg(fmt.Sprintf("pod %s/%s on %s has no metrics on its ephemeral storage usage", podName, podNamespace, nodeName))
+			log.Warn().Str("pod", podNamespace+"/"+podName).Str("node", nodeName).Msg("pod has no metrics on its ephemeral storage usage")
 			continue
 		}
 		Node.SetMetrics(nodeName, availableBytes, capacityBytes)
@@ -116,18 +116,18 @@ func setMetrics(nodeName string) {
 		return
 	}
 
-	log.Debug().Msg(fmt.Sprintf("Fetched proxy stats from node : %s", nodeName))
+	log.Debug().Str("node", nodeName).Msg("fetched proxy stats from node")
 	if err := setMetricsFromSummary(nodeName, content); err != nil {
-		log.Warn().Err(err).Msgf("Failed to decode proxy stats from node: %s", nodeName)
+		log.Warn().Err(err).Str("node", nodeName).Msg("failed to decode proxy stats from node")
 		return
 	}
 
 	adjustTime := sampleIntervalMill - time.Since(start).Milliseconds()
 	if adjustTime <= 0.0 {
-		log.Error().Msgf("Node %s: Polling Rate could not keep up. Adjust your Interval to a higher number than %d seconds", nodeName, sampleInterval)
+		log.Error().Str("node", nodeName).Int64("interval_ms", sampleIntervalMill).Msg("polling rate could not keep up; adjust interval")
 	}
 	if Node.AdjustedPollingRate {
-		node.AdjustedPollingRateGaugeVec.With(prometheus.Labels{"node_name": nodeName}).Set(float64(adjustTime))
+		node.AdjustedPollingRateGaugeVec.WithLabelValues(nodeName).Set(float64(adjustTime))
 	}
 }
 
@@ -194,10 +194,15 @@ func main() {
 		}
 	})
 
-	// Metrics endpoint with timing middleware to diagnose slow responses
+	// Metrics endpoint with timing middleware to diagnose slow responses.
+	// Bounded scrape concurrency: each gather walks every series, so two
+	// simultaneous scrapers double peak memory and CPU.
 	metricsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		promhttp.Handler().ServeHTTP(w, r)
+		promhttp.HandlerFor(prometheus.DefaultGatherer, promhttp.HandlerOpts{
+			MaxRequestsInFlight: 2,
+			Timeout:             15 * time.Second,
+		}).ServeHTTP(w, r)
 		duration := time.Since(start)
 
 		if duration > readinessTimeout {
