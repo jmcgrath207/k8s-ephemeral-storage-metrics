@@ -431,25 +431,31 @@ func (cr Collector) SetMetrics(podName string, podNamespace string, nodeName str
 	podResult, okPodResult := (*cr.lookup)[podKey(podNamespace, podName)]
 	cr.lookupMutex.RUnlock()
 
+	// Index the reported volumes by name once so the per-container volume
+	// matching below is a map lookup instead of a linear scan.
+	var volumesByName map[string]Volume
+	if (cr.containerVolumeUsage || cr.containerVolumeLimitsPercentage) && len(volumes) > 0 {
+		volumesByName = make(map[string]Volume, len(volumes))
+		for _, v := range volumes {
+			volumesByName[v.Name] = v
+		}
+	}
+
 	// TODO: something seems wrong about the metrics.
 	//		the volume capacityBytes is not reflected in this query
 	// 		kubectl get --raw "/api/v1/nodes/ephemeral-metrics-cluster-worker/proxy/stats/summary"
 	// 		need to source it from the pod spec
 	// 		make issue upstream with CA advisor
 	if cr.containerVolumeUsage {
-		// TODO: what a mess...need to figure out a better way.
 		if okPodResult {
 			for _, c := range podResult.containers {
 				if c.emptyDirVolumes != nil {
 					for _, edv := range c.emptyDirVolumes {
-						for _, v := range volumes {
-							if edv.name == v.Name {
-								labels := prometheus.Labels{"pod_namespace": podNamespace,
-									"pod_name": podName, "node_name": nodeName, "container": c.name, "volume_name": v.Name,
-									"mount_path": edv.mountPath}
-								containerVolumeUsageVec.With(labels).Set(float64(v.UsedBytes))
-								log.Debug().Msg(fmt.Sprintf("pod %s/%s/%s  on %s with usedBytes: %f", podNamespace, podName, c.name, nodeName, usedBytes))
-							}
+						if v, ok := volumesByName[edv.name]; ok {
+							// Label order matches the vec: pod_name, pod_namespace,
+							// node_name, container, volume_name, mount_path.
+							containerVolumeUsageVec.WithLabelValues(podName, podNamespace, nodeName, c.name, v.Name, edv.mountPath).
+								Set(float64(v.UsedBytes))
 						}
 					}
 				}
@@ -458,23 +464,18 @@ func (cr Collector) SetMetrics(podName string, podNamespace string, nodeName str
 	}
 
 	if cr.containerVolumeLimitsPercentage {
-		// TODO: what a mess...need to figure out a better way.
 		if okPodResult {
 			for _, c := range podResult.containers {
 				if c.emptyDirVolumes != nil {
 					for _, edv := range c.emptyDirVolumes {
 						if edv.sizeLimit != 0 {
-							for _, v := range volumes {
-								if edv.name == v.Name {
-									labels := prometheus.Labels{"pod_namespace": podNamespace,
-										"pod_name": podName, "node_name": nodeName, "container": c.name, "volume_name": v.Name,
-										"mount_path": edv.mountPath}
-									// Both are bytes: the kubelet reports usedBytes, and the size limit is a
-									// resource.Quantity read with AsApproximateFloat64. The value may pass 100
-									// for a volume over its limit.
-									setValue = float64(v.UsedBytes) / edv.sizeLimit * 100.0
-									containerPercentageVolumeLimitsVec.With(labels).Set(setValue)
-								}
+							if v, ok := volumesByName[edv.name]; ok {
+								// Both are bytes: the kubelet reports usedBytes, and the size limit is a
+								// resource.Quantity read with AsApproximateFloat64. The value may pass 100
+								// for a volume over its limit.
+								setValue = float64(v.UsedBytes) / edv.sizeLimit * 100.0
+								containerPercentageVolumeLimitsVec.WithLabelValues(podName, podNamespace, nodeName, c.name, v.Name, edv.mountPath).
+									Set(setValue)
 							}
 						}
 					}
@@ -486,73 +487,66 @@ func (cr Collector) SetMetrics(podName string, podNamespace string, nodeName str
 	if cr.containerLimitsPercentage {
 		if okPodResult {
 			for _, c := range podResult.containers {
-				labels := prometheus.Labels{"pod_namespace": podNamespace,
-					"pod_name": podName, "node_name": nodeName, "container": c.name, "source": "node"}
+				// Label order matches the vec: pod_name, pod_namespace,
+				// node_name, container, source.
+				source := "node"
 				if c.limit != 0 {
 					// Use limit if found. Both are bytes, as above.
+					source = "container"
 					setValue = usedBytes / c.limit * 100.0
-					labels["source"] = "container"
 				} else if capacityBytes > 0. {
 					// Default to Node Used Ephemeral Storage
 					setValue = math.Max(capacityBytes-availableBytes, 0.) * 100.0 / capacityBytes
 				} else {
 					setValue = math.NaN()
 				}
-				containerPercentageLimitsVec.With(labels).Set(setValue)
+				containerPercentageLimitsVec.WithLabelValues(podName, podNamespace, nodeName, c.name, source).Set(setValue)
 			}
 		}
 	}
 
 	if cr.containerRootfsUsage {
 		for _, c := range containers {
-			labels := prometheus.Labels{"pod_namespace": podNamespace,
-				"pod_name": podName, "node_name": nodeName, "container": c.Name}
-			containerRootfsUsedBytesVec.With(labels).Set(float64(c.Rootfs.UsedBytes))
-			containerRootfsAvailableBytesVec.With(labels).Set(float64(c.Rootfs.AvailableBytes))
-			containerRootfsCapacityBytesVec.With(labels).Set(float64(c.Rootfs.CapacityBytes))
+			// Label order matches the vec: pod_name, pod_namespace,
+			// node_name, container.
+			containerRootfsUsedBytesVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Rootfs.UsedBytes))
+			containerRootfsAvailableBytesVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Rootfs.AvailableBytes))
+			containerRootfsCapacityBytesVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Rootfs.CapacityBytes))
 			if c.Rootfs.CapacityBytes > 0 {
-				containerRootfsUsagePercentageVec.With(labels).Set(float64(c.Rootfs.UsedBytes) / float64(c.Rootfs.CapacityBytes) * 100.0)
+				containerRootfsUsagePercentageVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Rootfs.UsedBytes) / float64(c.Rootfs.CapacityBytes) * 100.0)
 			}
 			if cr.inodes {
-				containerRootfsInodesVec.With(labels).Set(float64(c.Rootfs.Inodes))
-				containerRootfsInodesFreeVec.With(labels).Set(float64(c.Rootfs.InodesFree))
-				containerRootfsInodesUsedVec.With(labels).Set(float64(c.Rootfs.InodesUsed))
+				containerRootfsInodesVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Rootfs.Inodes))
+				containerRootfsInodesFreeVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Rootfs.InodesFree))
+				containerRootfsInodesUsedVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Rootfs.InodesUsed))
 			}
 		}
 	}
 
 	if cr.containerLogsUsage {
 		for _, c := range containers {
-			labels := prometheus.Labels{"pod_namespace": podNamespace,
-				"pod_name": podName, "node_name": nodeName, "container": c.Name}
-			containerLogsUsedBytesVec.With(labels).Set(float64(c.Logs.UsedBytes))
-			containerLogsAvailableBytesVec.With(labels).Set(float64(c.Logs.AvailableBytes))
-			containerLogsCapacityBytesVec.With(labels).Set(float64(c.Logs.CapacityBytes))
+			containerLogsUsedBytesVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Logs.UsedBytes))
+			containerLogsAvailableBytesVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Logs.AvailableBytes))
+			containerLogsCapacityBytesVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Logs.CapacityBytes))
 			if c.Logs.CapacityBytes > 0 {
-				containerLogsUsagePercentageVec.With(labels).Set(float64(c.Logs.UsedBytes) / float64(c.Logs.CapacityBytes) * 100.0)
+				containerLogsUsagePercentageVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Logs.UsedBytes) / float64(c.Logs.CapacityBytes) * 100.0)
 			}
 			if cr.inodes {
-				containerLogsInodesVec.With(labels).Set(float64(c.Logs.Inodes))
-				containerLogsInodesFreeVec.With(labels).Set(float64(c.Logs.InodesFree))
-				containerLogsInodesUsedVec.With(labels).Set(float64(c.Logs.InodesUsed))
+				containerLogsInodesVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Logs.Inodes))
+				containerLogsInodesFreeVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Logs.InodesFree))
+				containerLogsInodesUsedVec.WithLabelValues(podName, podNamespace, nodeName, c.Name).Set(float64(c.Logs.InodesUsed))
 			}
 		}
 	}
 
 	if cr.podUsage {
-		labels := prometheus.Labels{"pod_namespace": podNamespace,
-			"pod_name": podName, "node_name": nodeName}
-		podGaugeVec.With(labels).Set(usedBytes)
-		log.Debug().Msg(fmt.Sprintf("pod %s/%s on %s with usedBytes: %f", podNamespace, podName, nodeName, usedBytes))
+		podGaugeVec.WithLabelValues(podName, podNamespace, nodeName).Set(usedBytes)
 	}
 
 	if cr.inodes {
-		labels := prometheus.Labels{"pod_namespace": podNamespace,
-			"pod_name": podName, "node_name": nodeName}
-		inodesGaugeVec.With(labels).Set(inodes)
-		inodesFreeGaugeVec.With(labels).Set(inodesFree)
-		inodesUsedGaugeVec.With(labels).Set(inodesUsed)
-		log.Debug().Msg(fmt.Sprintf("pod %s/%s on %s with inodes: %f, inodesFree: %f, inodesUsed: %f", podNamespace, podName, nodeName, inodes, inodesFree, inodesUsed))
+		inodesGaugeVec.WithLabelValues(podName, podNamespace, nodeName).Set(inodes)
+		inodesFreeGaugeVec.WithLabelValues(podName, podNamespace, nodeName).Set(inodesFree)
+		inodesUsedGaugeVec.WithLabelValues(podName, podNamespace, nodeName).Set(inodesUsed)
 	}
 }
 

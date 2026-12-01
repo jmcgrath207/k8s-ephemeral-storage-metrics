@@ -1,7 +1,6 @@
 package node
 
 import (
-	"fmt"
 	"math"
 	"sync"
 
@@ -74,13 +73,13 @@ func (n *Node) createMetrics() {
 func (n *Node) SetMetrics(nodeName string, availableBytes float64, capacityBytes float64) {
 
 	if n.nodeAvailable {
-		nodeAvailableGaugeVec.With(prometheus.Labels{"node_name": nodeName}).Set(availableBytes)
-		log.Debug().Msg(fmt.Sprintf("Node: %s available bytes: %f", nodeName, availableBytes))
+		nodeAvailableGaugeVec.WithLabelValues(nodeName).Set(availableBytes)
+		log.Debug().Str("node", nodeName).Float64("available_bytes", availableBytes).Msg("node stats")
 	}
 
 	if n.nodeCapacity {
-		nodeCapacityGaugeVec.With(prometheus.Labels{"node_name": nodeName}).Set(capacityBytes)
-		log.Debug().Msg(fmt.Sprintf("Node: %s capacity bytes: %f", nodeName, capacityBytes))
+		nodeCapacityGaugeVec.WithLabelValues(nodeName).Set(capacityBytes)
+		log.Debug().Str("node", nodeName).Float64("capacity_bytes", capacityBytes).Msg("node stats")
 	}
 
 	if n.nodePercentage {
@@ -88,8 +87,8 @@ func (n *Node) SetMetrics(nodeName string, availableBytes float64, capacityBytes
 		if capacityBytes > 0. {
 			setValue = math.Max(capacityBytes-availableBytes, 0.) * 100.0 / capacityBytes
 		}
-		nodePercentageGaugeVec.With(prometheus.Labels{"node_name": nodeName}).Set(setValue)
-		log.Debug().Msg(fmt.Sprintf("Node: %s percentage used: %f", nodeName, setValue))
+		nodePercentageGaugeVec.WithLabelValues(nodeName).Set(setValue)
+		log.Debug().Str("node", nodeName).Float64("percentage_used", setValue).Msg("node stats")
 	}
 
 }
