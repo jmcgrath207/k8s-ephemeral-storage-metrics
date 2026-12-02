@@ -131,6 +131,10 @@ func SetLogger() {
 	zerolog.SetGlobalLevel(level)
 	log.Hook(LineInfoHook{})
 
+	// Route klog (client-go) through zerolog so every line the exporter
+	// emits is JSON (#237). Without this, klog writes plain-text lines.
+	setKlogLogger()
+
 }
 
 func EnablePprof() {
