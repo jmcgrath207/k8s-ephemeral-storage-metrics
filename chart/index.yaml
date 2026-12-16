@@ -9,9 +9,9 @@ entries:
       artifacthub.io/prerelease: "false"
     apiVersion: v2
     appVersion: 1.22.1
-    created: "2026-12-01T23:03:09.88823217-06:00"
+    created: "2026-12-15T23:03:08.83554429-06:00"
     description: Ephemeral storage metrics for prometheus operator.
-    digest: 50f8d1404c0efe626d5ad894e913dfb81b4e5baf2030adc8d4ae88ba9e15547d
+    digest: c036e1d2b82704e91d2a528b57b71b14e4b4e825a5a5b8246b8b688438ff8fd6
     home: https://github.com/jmcgrath207/k8s-ephemeral-storage-metrics
     keywords:
     - kubernetes
@@ -31,9 +31,9 @@ entries:
       artifacthub.io/prerelease: "false"
     apiVersion: v2
     appVersion: 1.22.0
-    created: "2026-12-01T01:15:03.016185725-06:00"
+    created: "2026-12-15T23:03:08.763985536-06:00"
     description: Ephemeral storage metrics for prometheus operator.
-    digest: 73acb8ea2b9afb3db67d83b93da156f57b26f3c6ccb3d65348c134263b2ecdf3
+    digest: e41c98f44dee1143b45afc0883bcc345a32bd5634bd1ba6e7b7b04dcab24d728
     home: https://github.com/jmcgrath207/k8s-ephemeral-storage-metrics
     keywords:
     - kubernetes
@@ -53,9 +53,9 @@ entries:
       artifacthub.io/prerelease: "false"
     apiVersion: v2
     appVersion: 1.21.5
-    created: "2026-11-29T22:24:09.192071075-06:00"
+    created: "2026-12-15T23:03:08.692774904-06:00"
     description: Ephemeral storage metrics for prometheus operator.
-    digest: 4f5b9d5282ae483de2476c075419a7be0cbdbb1e09eeb3e273e9139cbe5d025a
+    digest: c8c0d20d8e77d78a8dcf2c485404222e6f77946ba935097ef1c8efb3477ee974
     home: https://github.com/jmcgrath207/k8s-ephemeral-storage-metrics
     keywords:
     - kubernetes
@@ -1299,4 +1299,4 @@ entries:
     urls:
     - https://github.com/jmcgrath207/k8s-ephemeral-storage-metrics/releases/download/1.0.0/k8s-ephemeral-storage-metrics-1.0.0.tgz
     version: 1.0.0
-generated: "2026-12-01T23:03:09.887149982-06:00"
+generated: "2026-12-15T23:03:08.834452655-06:00"
