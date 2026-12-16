@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -227,5 +228,48 @@ func TestEphemeralStorageMetricsUnmarshalContainers(t *testing.T) {
 	}
 	if c.Logs.AvailableBytes != 50 {
 		t.Errorf("logs available = %v, want 50", c.Logs.AvailableBytes)
+	}
+}
+
+// TestSetMetricsFromSummaryAcceptsUint64Overflow covers NFS volumes. The kubelet
+// reports filesystem stats as uint64, and an NFS mount (for example OCI File
+// Storage) reports capacityBytes = 2^63, one above math.MaxInt64. That value must
+// not fail the decode of the whole node summary.
+func TestSetMetricsFromSummaryAcceptsUint64Overflow(t *testing.T) {
+	const summary = `{
+  "node": {"nodeName": "nfs-node"},
+  "pods": [{
+    "podRef": {"name": "nfs-pod", "namespace": "ns-nfs"},
+    "ephemeral-storage": {"availableBytes": 1000, "capacityBytes": 2000, "usedBytes": 10},
+    "containers": [{
+      "name": "app",
+      "rootfs": {"availableBytes": 100, "capacityBytes": 200, "usedBytes": 50, "inodes": 9223372036854775807},
+      "logs": {"availableBytes": 50, "capacityBytes": 100, "usedBytes": 25}
+    }],
+    "volume": [{
+      "name": "nas-origin",
+      "availableBytes": 9223371872686571520,
+      "capacityBytes": 9223372036854775808,
+      "usedBytes": 164168204288,
+      "inodes": 9223372036854775807,
+      "inodesFree": 9223372036849724484
+    }]
+  }]
+}`
+	var data ephemeralStorageMetrics
+	if err := json.Unmarshal([]byte(summary), &data); err != nil {
+		t.Fatalf("unmarshal summary with an NFS volume: %v", err)
+	}
+	if len(data.Pods) != 1 || len(data.Pods[0].Volumes) != 1 {
+		t.Fatalf("pods = %d, want 1 pod with 1 volume", len(data.Pods))
+	}
+	if got := data.Pods[0].Volumes[0].CapacityBytes; got != math.MaxInt64 {
+		t.Errorf("volume capacity = %d, want math.MaxInt64", got)
+	}
+	if got := data.Pods[0].Volumes[0].UsedBytes; got != 164168204288 {
+		t.Errorf("volume used = %d, want 164168204288", got)
+	}
+	if got := data.Pods[0].Containers[0].Rootfs.Inodes; got != math.MaxInt64 {
+		t.Errorf("rootfs inodes = %d, want math.MaxInt64", got)
 	}
 }

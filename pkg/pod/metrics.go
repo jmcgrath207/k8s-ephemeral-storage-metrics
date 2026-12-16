@@ -65,20 +65,23 @@ func splitPodKey(key string) (namespace, name string) {
 	return namespace, name
 }
 
+// The kubelet reports these stats as uint64. ClampedInt64 keeps a value above
+// math.MaxInt64 (an NFS volume reports 2^63 bytes of capacity) from failing the
+// decode of the whole node summary.
 type FsStats struct {
-	AvailableBytes int64 `json:"availableBytes"`
-	CapacityBytes  int64 `json:"capacityBytes"`
-	UsedBytes      int   `json:"usedBytes"`
-	Inodes         int64 `json:"inodes"`
-	InodesFree     int64 `json:"inodesFree"`
-	InodesUsed     int64 `json:"inodesUsed"`
+	AvailableBytes ClampedInt64 `json:"availableBytes"`
+	CapacityBytes  ClampedInt64 `json:"capacityBytes"`
+	UsedBytes      ClampedInt64 `json:"usedBytes"`
+	Inodes         ClampedInt64 `json:"inodes"`
+	InodesFree     ClampedInt64 `json:"inodesFree"`
+	InodesUsed     ClampedInt64 `json:"inodesUsed"`
 }
 
 type Volume struct {
-	AvailableBytes int64  `json:"availableBytes"`
-	CapacityBytes  int64  `json:"capacityBytes"`
-	UsedBytes      int    `json:"usedBytes"`
-	Name           string `json:"name"`
+	AvailableBytes ClampedInt64 `json:"availableBytes"`
+	CapacityBytes  ClampedInt64 `json:"capacityBytes"`
+	UsedBytes      ClampedInt64 `json:"usedBytes"`
+	Name           string       `json:"name"`
 }
 
 type ContainerStats struct {
